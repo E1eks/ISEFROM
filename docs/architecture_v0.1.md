@@ -171,4 +171,40 @@ online:  {monitor: residual, dt: 1.0}
 
 ---
 
-> 待同学 A review：§3.1 算子暴露形式、§3.4 投影装配约定、§3.5 两个插件协议签名
+## 7. 同学 A 的架构评审意见（A2）
+
+> 评审准备于 2026-09（要点见 `docs/A2_架构文档评审摘要.md`），2026-11-29 正式入库。
+> 评审对象：§3.1 算子暴露形式、§3.4 投影装配约定、§3.5 两个插件协议签名；
+> 并已纳入 2026-10-20 冻结的认证界接口（`docs/interface_certified_bound.md`）。
+
+### 7.1 总体结论
+
+**同意**整体分层与"数学创新是插件、不是地基"的原则：三层解耦（快照/POD/求解器独立）与我的 #10/#14 工作方式一致；三个挂载点（`AdaptiveSampler.suggest`、`ErrorMonitor.check`、`CertifiedBoundFn`）职责边界基本清楚。以下 4 条为修改意见，按优先级排列。
+
+### 7.2 §3.1 算子暴露形式 —— 有条件同意，需补方程类型标记
+
+- **抛物型**：同意 `operators()` 暴露连续形式 `dT/dt = AT + b`、时间积分交给 `ROMSolver`，这样离线投影不绑时间步长，与任务 #4 的验证一致。
+- **椭圆型（#12 泊松）**：稳态方程是 `Au = b`，**没有时间导数项**；当前协议无法区分"抛物/稳态"。建议在 `Operators`/`AffineOperators` 增加 `kind: "parabolic" | "steady" | "weakly_nonlinear"` 字段（默认 `parabolic`，兼容现有实现），由 `ReducedModelBuilder` 据此选择装配路径。
+- **弱非线性（#17）**：同意先只在 `ReducedModel` 留 `nonlinear` 钩子；但非线性项的求值器（或其仿射结构 / θ(μ) 调用形式）也应能在 `operators()` 侧拿到，否则在线阶段做不到零成本装配。
+- **lifting 约定**：`T = T̄ + Va` 与 `AffineOperators` 的 `A_q`/`b_q` 分解在 `reduced.py` 中一致，数学上无异议。
+
+### 7.3 §3.4 投影约定 —— 同意，但补一条结构保持警告
+
+- 确认 `A_{r,q} = Vᵀ A_q V`、`f_r = Vᵀ(A_q T̄) + Vᵀ b_q` 与 Galerkin 投影 + lifting 完全一致；我的 #12 推导以此为准。
+- **结构保持**：若 `K_q` 在齐次 Dirichlet 约束空间上 SPD 且 `V` 列满秩，则 `Vᵀ K_q V` 仍 SPD，ROM 的 coercivity 自动继承（证明见 `docs/math_notes_A.md` §4.3）。
+- ⚠️ **反例警告**：现有离散算子把 Dirichlet 边界行清零，`A` 整体**非对称**；此时**禁止**直接用 `eigvalsh(A)` 或 ‖A‖₂ 当稳定性下界——会出现接口文档记录的伪负特征值 −0.031（真 β ≈ 1.8e−4）。β_LB 必须在约束空间 / 对称部分上算，或走 SCM。请在 §3.4 加一句交叉引用指向 `docs/interface_certified_bound.md` 的"占位实现留给你的坑"。
+
+### 7.4 §3.5 两个插件协议 —— 建议两处小改
+
+1. `ErrorMonitor.check(a, residual) -> Alert`：作为 #15 时间逐步阈值告警够用；但 #14 的严格点级上界走已冻结的 `CertifiedBoundFn`，两条途径不能混用。建议 `Alert` 增加可选字段 `delta: float | None`，让 #14 算出的 Δ(μ) 随告警一起传给 #26 误差预算，避免重复计算。
+2. `AdaptiveSampler.suggest(snapshot_mgr, basis) -> list[ParamSet]`：贪心选点需要"候选参数域 + 误差指示器"，当前签名只有快照和基，采样器不知道去哪里找下一个点。建议增加**可选**参数 `domain`（候选点集/采样域）与 `estimator: CertifiedBoundFn | None`（默认 None 时退化为残差指标），保持向后兼容。
+3. §3.3 待定项（多参数快照加权）：建议**按参数点等权**（每个参数点只取末时刻场或一个时间平均场进基），避免长时间 run 因快照数多而主导 POD；长时间动力学信息由残差轨迹单独保留。2027-03 联调时用收敛曲线验证，效果不佳再改能量加权。
+
+### 7.5 其他与下一步
+
+- §4 目录树中 `logs/` 现应有 `failure_log_01.md` 与 `failure_log_02.md`（后者为"未认证证书撒谎"案例）。
+- 验证环境见 `logs/verification_log_A5.md`（40/40 测试通过；demo 在线 4.4 ms、相对误差 1.161%）。
+- 我的下一个动作：2026-12 起按 `AdaptiveSampler` 协议实现 #10（A6），接口按上述建议 2 **兼容实现**（原签名不变、可选参数后置）。
+- 周日互讲议程建议增加：§7.2 的 `kind` 字段与 §7.4 的 `estimator` 可选参数是否纳入框架 v0.2。
+
+**签名：同学 A（s1cdudhu）｜ 2026-11-29**
