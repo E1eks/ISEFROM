@@ -10,6 +10,7 @@ from .estimators import (BoundContext, CertifiedBoundFn, fast_scm_bound,
 from .operators import AffineOperators
 from .pod import PODBasis, PODDecomposer
 from .reduced import ReducedModel, ReducedModelBuilder
+from .sampler import AdaptiveSampler, GreedySampler
 from .snapshot import SnapshotManager
 
 
@@ -22,6 +23,7 @@ class GreedySamplingResult:
     selected_params: list[dict]
     converged: bool
     stop_reason: str
+    sampler: AdaptiveSampler
 
 
 def greedy_certified_sampling(
@@ -36,8 +38,9 @@ def greedy_certified_sampling(
         tolerance: float = 0.01,
         max_new_snapshots: int = 4,
         param_bounds: dict | None = None,
+        sampler: AdaptiveSampler | None = None,
         ) -> GreedySamplingResult:
-    """选择认证界最大的候选点运行 FOM，直到满足容限或耗尽预算。
+    """A 的 GreedySampler 选点，认证执行器负责 FOM、入库和 POD 重建。
 
     max_new_snapshots 以参数点对应的整条 FOM 时间轨迹为一次新快照 run；
     POD 均值、rank 和相对参考范数会变化，因此 Δ 不保证随 run 数单调下降。
@@ -48,6 +51,13 @@ def greedy_certified_sampling(
         raise ValueError("采样容限必须是有限正数")
     if max_new_snapshots < 0 or time_subsample < 1:
         raise ValueError("max_new_snapshots 必须非负，time_subsample 必须为正")
+    if sampler is None:
+        if not param_bounds:
+            raise ValueError("默认 GreedySampler 需要 param_bounds 作为参数域")
+        sampler = GreedySampler(
+            ranges=param_bounds, score_fn=lambda mu: 0.0,
+            n_candidates=max(1, len(candidates)), batch_size=1,
+            budget=10**9, tol=tolerance)
 
     def context(params: dict) -> BoundContext:
         ctx = context_factory(params)
@@ -67,35 +77,44 @@ def greedy_certified_sampling(
                              param_bounds, kind=base_ctx.kind)
         return basis, model
 
+    def key(mu):
+        return tuple(sorted((name, float(value)) for name, value in mu.items()))
+
     basis, model = rebuild()
-    remaining = [dict(mu) for mu in candidates]
     selected_params: list[dict] = []
     history: list[dict] = []
     converged = False
     stop_reason = "candidate_exhausted"
 
     while True:
-        if not remaining:
-            stop_reason = "candidate_exhausted"
-            break
-        evaluations = []
-        for mu in remaining:
+        evaluated = {}
+
+        def score(mu):
             bound = estimator(model, mu, context(mu))
             if not bound.certified:
                 raise ValueError("贪心快照采样要求 certified=True 的误差界")
-            evaluations.append((mu, bound))
-        worst = max(evaluations, key=lambda item: item[1].delta)
-        worst_mu, worst_bound = worst
+            evaluated[key(mu)] = (dict(mu), bound)
+            return float(bound.delta)
+
+        chosen = sampler.suggest(snapshot_mgr, basis,
+                                 domain=candidates, estimator=score)
+        if not chosen:
+            stop_reason = "candidate_exhausted"
+            break
+        if not evaluated:
+            raise RuntimeError("采样器返回候选但未调用认证打分器")
+        worst_mu = chosen[0]
+        worst_bound = evaluated[key(worst_mu)][1]
         history.append({
             "iteration": len(history),
             "n_runs": len(snapshot_mgr.runs),
             "r": model.r,
-            "max_delta": worst_bound.delta,
+            "max_delta": max(bound.delta for _, bound in evaluated.values()),
             "selected": dict(worst_mu),
             "candidates": [
-                {"params": dict(mu), "delta": bound.delta,
+                {"params": mu, "delta": bound.delta,
                  "beta_lb": bound.beta_lb, "residual_norm": bound.residual_norm}
-                for mu, bound in evaluations],
+                for mu, bound in evaluated.values()],
         })
         if worst_bound.delta <= tolerance:
             converged = True
@@ -105,14 +124,16 @@ def greedy_certified_sampling(
             stop_reason = "snapshot_budget"
             break
 
-        selected_params.append(dict(worst_mu))
-        t, snapshots = solve_fom(worst_mu)
-        snapshot_mgr.add_run(worst_mu, t, snapshots,
-                             tag=f"greedy-{len(selected_params) - 1}")
-        remaining.remove(worst_mu)
+        for mu in chosen:
+            if len(selected_params) >= max_new_snapshots:
+                break
+            selected_params.append(dict(mu))
+            t, snapshots = solve_fom(mu)
+            snapshot_mgr.add_run(mu, t, snapshots,
+                                 tag=f"greedy-{len(selected_params) - 1}")
         basis, model = rebuild()
 
     return GreedySamplingResult(
         snapshot_mgr=snapshot_mgr, basis=basis, model=model, history=history,
         selected_params=selected_params, converged=converged,
-        stop_reason=stop_reason)
+        stop_reason=stop_reason, sampler=sampler)

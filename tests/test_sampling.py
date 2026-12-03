@@ -13,6 +13,7 @@ from src.fom.heat_1d import Heat1DParams, solve_fom
 from src.fom.heat_1d_affine import affine_operators, params_from_heat1d
 from src.pipeline.runner import run_pipeline
 from src.rom.estimators import BoundContext, placeholder_bound
+from src.rom.sampler import AdaptiveSampler, GreedySampler
 from src.rom.sampling import greedy_certified_sampling
 from src.rom.snapshot import SnapshotManager
 
@@ -62,6 +63,9 @@ def test_greedy_adds_worst_certificate_point(assets):
     assert [item["n_runs"] for item in result.history] == [2, 3]
     assert result.stop_reason == "snapshot_budget"
     assert result.snapshot_mgr.runs[-1].tag == "greedy-0"
+    assert isinstance(result.sampler, GreedySampler)
+    assert isinstance(result.sampler, AdaptiveSampler)
+    assert result.sampler.batch_size == 1
 
 
 def test_greedy_stops_at_tolerance_without_new_fom(assets):
@@ -81,6 +85,28 @@ def test_uncertified_estimator_rejected(assets):
             mgr, ops, candidates, solve, context,
             estimator=placeholder_bound, max_new_snapshots=1,
             param_bounds=BOUNDS)
+
+
+def test_custom_sampler_protocol_can_be_injected(assets):
+    mgr, ops, candidates, context = assets
+
+    class FirstCandidateSampler:
+        def __init__(self):
+            self.calls = 0
+
+        def suggest(self, snapshot_mgr, basis, *, domain=None, estimator=None):
+            self.calls += 1
+            estimator(domain[0])
+            return [domain[0]]
+
+    custom = FirstCandidateSampler()
+    result = greedy_certified_sampling(
+        mgr, ops, candidates, solve, context, max_new_snapshots=0,
+        param_bounds=BOUNDS, sampler=custom)
+    assert result.sampler is custom
+    assert custom.calls == 1
+    assert result.selected_params == []
+    assert result.stop_reason == "snapshot_budget"
 
 
 def test_pipeline_adaptive_sampling_updates_offline_report():

@@ -128,7 +128,7 @@ def scm_bound(model: ReducedModel, params: dict, ctx: BoundContext) -> BoundResu
 "error_monitor": {"estimator": "fast_scm"}
 ```
 
-`max_new_snapshots` 以“一个参数点的整条 FOM 时间轨迹”为一次新 run。每轮评估全部剩余候选，只有 `certified=True` 才能驱动选点；选择 Δ 最大者运行 FOM、入库并重建 POD。停止原因分为 `tolerance_met`、`snapshot_budget`、`candidate_exhausted`。
+`max_new_snapshots` 以“一个参数点的整条 FOM 时间轨迹”为一次新 run。默认通过 A 的 `GreedySampler.suggest()` 完成候选池过滤、归一化去重、打分排序和选点；执行器负责认证检查、FOM、入库与 POD 重建。可用 `sampler=` 注入其他符合 `AdaptiveSampler` 协议的策略。只有 `certified=True` 才能驱动生产采样。停止原因分为 `tolerance_met`、`snapshot_budget`、`candidate_exhausted`。
 
 报告 `offline.adaptive_sampling` 包含逐轮候选 Δ、实际新增参数、收敛状态、停止原因、新增 FOM 时间和阶段总时间。相对 Δ 的 POD 均值和参考范数会随库变化，因此**界不保证单调下降**。
 

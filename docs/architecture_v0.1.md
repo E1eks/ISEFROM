@@ -143,6 +143,10 @@ class AdaptiveSampler(Protocol):
 > `offline.adaptive_sampling` 配置候选数、新 FOM 上限、容限和种子；
 > 报告保存全部候选 Δ、选点、FOM/总耗时和停止原因。POD 均值、rank 和
 > 相对参考范数随快照库变化，因此不假设 Δ 随快照数单调下降。
+> 2026-12-03 统一完成：`greedy_certified_sampling` 默认通过 A 的
+> `GreedySampler.suggest()` 选点；执行器只负责认证适配、FOM、POD 重建和
+> 历史/成本。支持注入任意符合 AdaptiveSampler 协议的自定义策略，生产路径
+> 仍强制 certified=True，不再有第二套独立候选池/去重/排序逻辑。
 > `src/rom/alarm.py` 进一步统计回退策略的 TP/FP/FN/TN、精确率、召回率、
 > 误报率及 Wilson 区间；程序化预演不等于 A 人工封存题库的最终盲测。
 
