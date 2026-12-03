@@ -29,9 +29,17 @@ def main() -> None:
     print(f"[离线] {off['n_runs']} 组快照, 耗时 {off['wall_time_s']:.1f}s; "
           f"POD r={pod['r']}")
     for e in report["online"]:
-        line = f"[在线] {e['params']} → {e['rom_time_s'] * 1000:.1f} ms"
+        line = f"[在线] {e['params']} → 总在线 {e['online_time_s'] * 1000:.1f} ms"
+        if "adaptive" in e:
+            a = e["adaptive"]
+            status = "接受ROM" if a["accepted"] else "回退FOM"
+            line += f" | {status}, r={a['rom_r']}, 尝试{len(a['attempts'])}次"
         if "rel_error" in e:
-            line += f" | 误差 {e['rel_error']:.3%} | 加速比 {e['speedup']:.0f}x"
+            line += f" | 误差 {e['rel_error']:.3%} | 完整加速比 {e['speedup']:.2f}x"
+            if e.get("adaptive", {}).get("used_fom_fallback"):
+                line += f" | 回退前ROM误差 {e['rom_rel_error']:.3%}"
+        if e.get("break_even_queries") is not None:
+            line += f" | 约{e['break_even_queries']:.1f}次查询摊销离线成本"
         if "error_bound" in e:
             b = e["error_bound"]
             tag = "认证" if b["certified"] else "占位未认证"

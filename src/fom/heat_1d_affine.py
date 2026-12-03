@@ -68,7 +68,8 @@ def affine_operators(base: Heat1DParams | None = None) -> AffineOperators:
 
     return AffineOperators(A_terms=[A1.tocsr(), A2.tocsr()],
                            b_terms=[b1, b2],
-                           theta_A=theta_A, theta_b=theta_b)
+                           theta_A=theta_A, theta_b=theta_b,
+                           free_dofs=np.arange(1, n), psd_terms=True)
 
 
 def params_from_heat1d(p: Heat1DParams) -> dict:

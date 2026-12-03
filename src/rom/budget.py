@@ -4,19 +4,13 @@
 ISEF 2028 ROM 项目
 负责人：同学 B（工程实现）｜ 各组分上界严格推导：同学 A（任务 #14）
 
-方向②核心交付：每个参数查询点输出一张"误差预算证书"——
+方向②核心交付：每个参数查询点输出一张误差证书，区分三个层次：
 
-    E_total ≤ E_proj + E_time + E_param     (E_aff = 0 已恒等验证)
+1. 离散 FOM → ROM 的认证后验界 `certified_bound`，已包含投影/参数近似；
+2. `E_proj` 训练集谱尾与 `E_time` Richardson 差值仅作诊断，不重复相加；
+3. 连续 PDE 总误差另需空间离散和 FOM 时间离散证书，当前未实现。
 
-组分状态：
-    E_proj   ✅ 离线可算：谱尾 sqrt(Σ_{i>r} σ_i²)（Eckart-Young）
-    E_time   ✅ 在线可算：Richardson 外推（dt 与 dt/2 双解差，一阶格式）
-    E_param  ⚠️ 当前为无认证残差指示器 ||(I-VVᵀ)r||；
-              认证版 Δ(μ)=||r||/β_LB 待同学 A 任务 #14 接入
-              （接口已冻结：src/rom/estimators.py 的 CertifiedBoundFn）
-    E_aff    ✅ = 0（test_affine_matches_direct 恒等验证）
-
-权衡曲线（#26 原定义）：r vs E_proj vs 在线耗时/加速比。
+`total_bound` 等于离散 FOM 认证界，或在没有认证时为 None。
 """
 
 from dataclasses import dataclass, field
@@ -53,7 +47,7 @@ def time_error_estimate(model: ReducedModel, params: dict, T0: np.ndarray,
     u_c = rom_coarse.snapshots[:, -1]
     u_f = rom_fine.snapshots[:, -1]
     den = np.linalg.norm(u_f - model.mean)
-    est = np.linalg.norm(u_c - u_f) / den
+    est = np.linalg.norm(u_c - u_f) / max(den, 1e-14)
     return float(est), u_c
 
 
@@ -61,7 +55,7 @@ def residual_indicator(model: ReducedModel, params: dict, T0: np.ndarray,
                        dt: float, t_end: float, full_ops) -> dict:
     """E_param 的无认证指示器：基空间外残差 ||(I-VVᵀ)r|| 的轨迹统计。
 
-    注意：这不是严格上界——认证版 Δ(μ)=||r||/β_LB 待任务 #14 接入。
+    注意：这不是严格上界——认证版见 estimators.scm_bound。
     """
     norms, _ = residual_out_trajectory(model, params, T0, dt, t_end, full_ops)
     return {"max": float(norms.max()), "mean": float(norms.mean()),
@@ -86,10 +80,13 @@ class BudgetCertificate:
     true_error: float | None = None          # 有全阶对照时填（调试用）
 
     @property
-    def total_bound(self) -> float:
-        """当前总上界（E_param 用认证版则含，否则为部分上界）。"""
-        e_param = self.certified_bound if self.certified_bound is not None else 0.0
-        return self.e_proj + self.e_time + e_param + self.e_aff
+    def total_bound(self) -> float | None:
+        """当前可认证的离散 FOM 总误差界；没有认证界时为 None。
+
+        后验界已包含 ROM 投影/参数近似，训练集 E_proj 不得重复相加；
+        Richardson E_time 和连续空间离散误差不是当前认证对象。
+        """
+        return self.certified_bound
 
     def to_dict(self) -> dict:
         return {
@@ -101,7 +98,8 @@ class BudgetCertificate:
             "bound_details": self.bound_details,
             "total_bound": self.total_bound,
             "true_error (debug)": self.true_error,
-            "note": "E_param 认证版待任务 #14；total_bound 只计入 certified=True 的界",
+            "note": "total_bound 仅为离散FOM认证界或 None；E_proj/E_time 仅作诊断，禁止重复相加",
+            "certification_scope": "discrete_fom" if self.certified_bound is not None else "unavailable",
         }
 
     def summary(self) -> str:
@@ -109,21 +107,25 @@ class BudgetCertificate:
             "=" * 56,
             f"误差预算证书  r={self.r}  params={self.params}",
             "-" * 56,
-            f"  E_proj  (基截断, Eckart-Young) : {self.e_proj:.3e}",
-            f"  E_time  (Richardson 外推)      : {self.e_time:.3e}",
+            f"  E_proj  (训练集投影诊断)       : {self.e_proj:.3e}",
+            f"  E_time  (Richardson，非认证)  : {self.e_time:.3e}",
             f"  E_aff   (仿射近似, 已证=0)      : {self.e_aff:.3e}",
-            f"  E_param (残差指示器, 无认证)    : max {self.param_indicator['max']:.3e} [K/s]",
+            f"  残差指示器（非认证）          : max {self.param_indicator['max']:.3e} [K/s]",
         ]
         if self.certified_bound is not None:
-            lines.append(f"  E_param (认证上界, #14)        : {self.certified_bound:.3e}")
+            lines.append(f"  RB认证上界（离散FOM, #14）     : {self.certified_bound:.3e}")
         elif self.bound_details is not None:
-            lines.append(f"  E_param (占位界 Δ̃, 未认证)      : {self.bound_details['delta']:.3e}"
+            lines.append(f"  占位界（未认证）              : {self.bound_details['delta']:.3e}"
                          f"  [{self.bound_details['method']}]")
-        lines.append(f"  总上界（当前已认证部分）        : {self.total_bound:.3e}")
+        if self.total_bound is not None:
+            lines.append(f"  离散FOM认证总误差界           : {self.total_bound:.3e}")
+        else:
+            lines.append("  离散FOM认证总误差界           : 不可用")
         if self.true_error is not None:
-            eta = (self.total_bound / self.true_error) if self.true_error > 0 else float("inf")
-            lines.append(f"  [调试] 真实误差 = {self.true_error:.3e}, "
-                         f"effectivity η = {eta:.1f}")
+            lines.append(f"  [调试] 真实误差 = {self.true_error:.3e}")
+            if self.certified_bound is not None and self.true_error > 0:
+                eta = self.certified_bound / self.true_error
+                lines.append(f"  [调试] 认证 effectivity η = {eta:.1f}")
         lines.append("=" * 56)
         return "\n".join(lines)
 
@@ -136,9 +138,8 @@ def budget_certificate(model: ReducedModel, basis: PODBasis, params: dict,
 
     参数:
         certified_bound_fn: 认证误差界函数（冻结签名见 src/rom/estimators.py），
-                            fn(model, params, ctx) -> BoundResult，
-                            由同学 A 任务 #14 提供后接入；certified=True 的
-                            delta 才计入 total_bound
+                            fn(model, params, ctx) -> BoundResult，可传 scm_bound；
+                            certified=True 的 delta 才计入 total_bound
         true_field: 调试用的全阶对照场（末时刻）
     """
     e_proj = projection_error(basis, model.r)
@@ -157,8 +158,8 @@ def budget_certificate(model: ReducedModel, basis: PODBasis, params: dict,
 
     true_err = None
     if true_field is not None:
-        den = np.linalg.norm(true_field - model.mean)
-        true_err = float(np.linalg.norm(u_rom - true_field) / den)
+        den = np.linalg.norm(u_rom - model.mean)
+        true_err = float(np.linalg.norm(u_rom - true_field) / max(den, 1e-14))
 
     return BudgetCertificate(params=params, r=model.r, e_proj=e_proj,
                              e_time=e_time, param_indicator=indicator,
@@ -203,7 +204,7 @@ class TradeoffCurve:
             ax2 = ax.twinx()
             ax2.plot(self.r_list,
                      [fom_time_s * 1000 / t for t in self.rom_time_ms],
-                     "s--", color="tab:red", label="speedup")
+                     "s--", color="tab:red", label="ROM-only speedup")
             ax2.set_ylabel("speedup vs FOM", color="tab:red")
             ax2.tick_params(axis="y", labelcolor="tab:red")
         ax.set_title("Cost vs dimension")
@@ -218,7 +219,7 @@ def tradeoff_curve(basis: PODBasis, ops, builder, params: dict,
                    r_list: list[int] | None = None,
                    true_snapshots_fn: Callable[[], np.ndarray] | None = None,
                    ) -> TradeoffCurve:
-    """扫描 ROM 维度，输出精度-成本权衡数据。"""
+    """扫描 ROM 维度，输出末时刻精度与纯 ROM 求解成本。"""
     import time
 
     if r_list is None:
@@ -226,7 +227,6 @@ def tradeoff_curve(basis: PODBasis, ops, builder, params: dict,
     curve = TradeoffCurve(r_list=r_list, e_proj=[], rom_time_ms=[],
                           true_error=[] if true_snapshots_fn else None)
     S_true = true_snapshots_fn() if true_snapshots_fn else None
-    den = np.linalg.norm(S_true - basis.mean[:, None]) if S_true is not None else None
 
     for r in r_list:
         model = builder.build(basis, ops, r)
@@ -235,6 +235,8 @@ def tradeoff_curve(basis: PODBasis, ops, builder, params: dict,
         rom = ROMSolver(dt=dt, t_end=t_end).solve(model, params, T0)
         curve.rom_time_ms.append((time.perf_counter() - t0) * 1000)
         if S_true is not None:
-            curve.true_error.append(
-                float(np.linalg.norm(rom.snapshots - S_true) / den))
+            rom_final = rom.snapshots[:, -1]
+            numerator = np.linalg.norm(rom_final - S_true[:, -1])
+            denominator = np.linalg.norm(rom_final - model.mean)
+            curve.true_error.append(float(numerator / max(denominator, 1e-14)))
     return curve

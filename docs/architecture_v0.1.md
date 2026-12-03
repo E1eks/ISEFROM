@@ -58,9 +58,11 @@ class FOMSolver(Protocol):
         """返回连续/离散算子 (A, b)，供 Galerkin 投影用。"""
 ```
 
-- 已有实现：[heat_1d.py](src/fom/heat_1d.py)（任务 #3）
-- 待实现：`Heat2DBatterySolver`（任务 #11）、`Poisson2DSolver`（#12）、`ReactionDiffusionSolver`（#17）
+- 已有实现：[heat_1d.py](../src/fom/heat_1d.py)（任务 #3）
+- 已有实现：`battery_2d.py`（#11）、`poisson_2d.py`（#12）；待实现：`ReactionDiffusionSolver`（#17）
 - **决议**：`operators()` 暴露连续形式 `dT/dt = AT + b`；积分格式由 ROMSolver 决定（任务 #4 已验证该形式与隐式 FOM 一致）
+- **约束与度量元数据**：`AffineOperators.free_dofs` 显式列出非 Dirichlet 自由节点；`mass` 给出 M⁻¹K 算子的质量内积权重，`psd_terms=True` 声明各仿射项在该度量下半正定，供参数盒下界使用。未提供证明元数据时快速版退回单点精确值
+- **lifting 限制**：查询初始场的 Dirichlet 值必须与 `model.mean` 一致；改变边界值需要重建 lifting/快照库，不能用同一个均值模型静默外推
 
 ### 3.2 `SnapshotManager`（快照管理器）
 
@@ -88,7 +90,7 @@ class PODDecomposer:
     def rank_for_energy(self, threshold: float) -> int: ...
 ```
 
-- 已有原型：[pod_galerkin_1d.py](src/rom/pod_galerkin_1d.py) 中的 `PODBasis`
+- 已有原型：[pod_galerkin_1d.py](../src/rom/pod_galerkin_1d.py) 中的 `PODBasis`
 - 归属说明：分解本身 B 实现；**rank 选取策略后续可接入 A 的自适应准则**
 - 待定项：多参数快照的加权（长时间 vs 短时间 run 的快照数不均，是否按参数点等权）→ 与 A 讨论
 
@@ -105,7 +107,7 @@ class ROMSolver(Protocol):
 ```
 
 - 线性抛物/椭圆：投影即得小稠密矩阵，直接装配（任务 #4 已验证）
-- 弱非线性（#16）：`ReducedModel` 需额外携带投影后的非线性项求值器，接口预留 `nonlinear: Callable | None`
+- 弱非线性（#16）：`ReducedModel` 需额外携带投影后的非线性项求值器；该 `nonlinear` 接口尚未实现，不能按已预留使用
 - `monitor` 参数即任务 #14/#15 的挂载点：每步回调，返回告警标志
 
 ### 3.5 `ErrorMonitor` / `AdaptiveSampler`（A 的插件协议）
@@ -126,6 +128,23 @@ class AdaptiveSampler(Protocol):
 > （`src/rom/estimators.py`），细则见 `docs/interface_certified_bound.md`。
 > ErrorMonitor 逐步告警（#15）仍用上面的回调协议，两者互补：一个是
 > 查询点级严格上界，一个是时间逐步的运行时告警。
+>
+> 2026-11-26：新增 `solve_certified_adaptive` 闭环。配置
+> `"adaptive": {"tolerance": 0.01, "r_max": 8}` 后，只有认证界满足容限
+> 才接受 ROM，否则逐步升维，最终回退 FOM。流水线的 `online_time_s`
+> 包含所有 ROM 尝试、认证和回退成本；`speedup` 以此计算，
+> `break_even_queries` 记录摊销离线成本所需查询数。
+> 2026-12-03：`fast_scm` 增加离线残差 QR、参数盒/Y_box/贪心 SCM 和固定 H₀ 椭圆对偶因子，
+> `certification_preparation_s` 计入 `offline.wall_time_s`；自适应新增的
+> 更高阶模型若尚未准备，其 QR 成本仍计入对应在线尝试。
+>
+> `greedy_certified_sampling` 已实现 #10 离线闭环：每轮评估剩余候选的
+> 认证 Δ，选择最大者运行 FOM 并重建 POD，直到容限、预算或候选耗尽。
+> `offline.adaptive_sampling` 配置候选数、新 FOM 上限、容限和种子；
+> 报告保存全部候选 Δ、选点、FOM/总耗时和停止原因。POD 均值、rank 和
+> 相对参考范数随快照库变化，因此不假设 Δ 随快照数单调下降。
+> `src/rom/alarm.py` 进一步统计回退策略的 TP/FP/FN/TN、精确率、召回率、
+> 误报率及 Wilson 区间；程序化预演不等于 A 人工封存题库的最终盲测。
 
 ---
 
@@ -167,7 +186,7 @@ online:  {monitor: residual, dt: 1.0}
 
 1. **非线性项接口可能返工**（#16 是数值震荡重灾区）→ 第 5-8 月前只做线性装配，接口留 `nonlinear` 钩子不深入
 2. **多参数快照拼接的基质量问题** → 与 A 讨论加权方案，必要时分参数簇建多基
-3. **过早抽象**：当前只有 1D 一个算例，接口按"两个算例能跑"的最小通用性设计，2D 电池模型（#11）落地时再泛化一次
+3. **过早抽象**：目前已有 1D 热传导、2D 电池和 2D 泊松三算例；新增弱非线性前仍需复核接口，不根据单一算例推断通用性
 
 ---
 

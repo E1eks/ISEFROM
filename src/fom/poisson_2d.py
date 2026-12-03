@@ -29,7 +29,13 @@ import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
-from ..rom.operators import AffineOperators
+if __package__:
+    from ..rom.operators import AffineOperators
+else:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from src.rom.operators import AffineOperators
 
 PARAM_KEYS = ["k1", "k2", "f_amp"]
 
@@ -127,7 +133,8 @@ def build_affine_operators(p: PoissonParams) -> AffineOperators:
 
     return AffineOperators(A_terms=[(-K1).tocsr(), (-K2).tocsr(), A_bc.tocsr()],
                            b_terms=[b_f],
-                           theta_A=theta_A, theta_b=theta_b)
+                           theta_A=theta_A, theta_b=theta_b,
+                           free_dofs=np.flatnonzero(~boundary), psd_terms=True)
 
 
 def params_from_poisson(p: PoissonParams) -> dict:

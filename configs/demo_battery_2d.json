@@ -14,6 +14,6 @@
     ],
     "validate_against_fom": true
   },
-  "error_monitor": {"estimator": "placeholder"},
+  "error_monitor": {"estimator": "scm"},
   "output": {"prefix": "demo_battery_2d"}
 }

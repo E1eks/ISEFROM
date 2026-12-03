@@ -59,8 +59,14 @@ class Heat1DParams:
 
     @property
     def n_t(self) -> int:
-        """时间步数。"""
-        return int(round(self.t_end / self.dt)) + 1
+        """时间步数；要求 t_end 恰好是 dt 的整数倍。"""
+        if self.dt <= 0 or self.t_end <= 0:
+            raise ValueError("dt 与 t_end 必须为正，且 t_end 是 dt 的整数倍")
+        steps = self.t_end / self.dt
+        if not np.isclose(steps, round(steps), rtol=0.0,
+                          atol=1e-10 * max(1.0, steps)):
+            raise ValueError("t_end 必须是 dt 的正整数倍")
+        return int(round(steps)) + 1
 
 
 @dataclass

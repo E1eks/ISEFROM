@@ -65,14 +65,14 @@ def main() -> None:
     # A = -K（K 为刚度阵）。边界行被置零/改写使整体非对称——
     # 正确做法：取内部节点子矩阵（消除边界自由度），验证 SPD
     K_dense = -A_full.toarray()
-    interior = slice(1, -2)  # 去掉 Dirichlet 行/列与 Robin 行/列
+    interior = slice(1, -1)  # 只去掉 Dirichlet 行/列；末个 Robin 节点保留在自由空间
     K_in = K_dense[interior, interior]
     eigs = np.linalg.eigvalsh(K_in)
     print(f"  K 内部子矩阵: 对称={np.allclose(K_in, K_in.T)}, "
           f"λ_min={eigs.min():.4e} > 0, λ_max={eigs.max():.4e}")
     assert eigs.min() > 0
     print("  对称 + 特征值全正 → SPD → 解唯一、能量耗散、系统稳定")
-    print("  （注：直接对含边界行的全阵取对称部分会看到微小正特征值，")
+    print("  （注：直接对含边界行的全阵取对称部分会看到伪负/伪小特征值，")
     print("   那是边界处理破坏对称性的假象，能量分析须在消去边界自由度的")
     print("   内部子矩阵上进行——A 推能量估计时会强调这一点）")
 

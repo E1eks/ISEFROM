@@ -41,9 +41,14 @@ class ReducedModel:
 
     def assemble_reduced(self, params: dict) -> tuple[np.ndarray, np.ndarray]:
         """在线零投影成本装配 A_r(μ), f_r(μ)。"""
-        A_r = sum(th * Ar for th, Ar in zip(self.theta_A(params), self.Ar_terms))
-        f_r = (sum(th * fr for th, fr in zip(self.theta_A(params), self.fr_A_terms))
-               + sum(th * fr for th, fr in zip(self.theta_b(params), self.fr_b_terms)))
+        theta_a = list(self.theta_A(params))
+        theta_b = list(self.theta_b(params))
+        if (len(theta_a) != len(self.Ar_terms)
+                or len(theta_b) != len(self.fr_b_terms)):
+            raise ValueError("降阶仿射系数数量与投影项不一致")
+        A_r = sum(th * Ar for th, Ar in zip(theta_a, self.Ar_terms))
+        f_r = (sum(th * fr for th, fr in zip(theta_a, self.fr_A_terms))
+               + sum(th * fr for th, fr in zip(theta_b, self.fr_b_terms)))
         return np.asarray(A_r), np.asarray(f_r)
 
 
@@ -51,8 +56,8 @@ class ReducedModelBuilder:
     """离线装配：POD 基 × 仿射算子 → ReducedModel。"""
 
     def build(self, basis: PODBasis, ops: AffineOperators, r: int) -> ReducedModel:
-        if r > basis.V.shape[1]:
-            raise ValueError(f"r={r} 超过基的模态数 {basis.V.shape[1]}")
+        if r < 1 or r > basis.V.shape[1]:
+            raise ValueError(f"r={r} 超出 [1, {basis.V.shape[1]}]")
         V = basis.V[:, :r]
         Ar_terms = [np.asarray(V.T @ Aq @ V) for Aq in ops.A_terms]
         fr_A_terms = [np.asarray(V.T @ (Aq @ basis.mean)) for Aq in ops.A_terms]
@@ -88,6 +93,10 @@ class ROMSolver:
     def __init__(self, dt: float, t_end: float):
         if dt <= 0 or t_end <= 0:
             raise ValueError("dt 与 t_end 必须为正")
+        steps = t_end / dt
+        if not np.isclose(steps, round(steps), rtol=0.0,
+                          atol=1e-10 * max(1.0, steps)):
+            raise ValueError("t_end 必须是 dt 的正整数倍，避免时间网格与积分步长不一致")
         self.dt = float(dt)
         self.t_end = float(t_end)
 
@@ -103,6 +112,16 @@ class ROMSolver:
             monitor: 可选误差监控回调（同学 A 的插件挂载点）
             full_ops: 监控需要算全阶残差时传入（r = b - A T - Ṫ 的子空间外分量）
         """
+        if monitor is not None and full_ops is None:
+            raise ValueError("启用 monitor 时必须提供 full_ops")
+        T0 = np.asarray(T0, dtype=float)
+        if T0.shape != model.mean.shape:
+            raise ValueError("T0 形状与模型空间维度不一致")
+        if full_ops is not None and full_ops.free_dofs is not None:
+            fixed = np.setdiff1d(np.arange(model.mean.size), full_ops.free_dofs)
+            if (fixed.size and not np.allclose(T0[fixed], model.mean[fixed],
+                                               rtol=1e-10, atol=1e-10)):
+                raise ValueError("T0 的 Dirichlet 边界与模型 lifting 不一致")
         n_x, r = model.V.shape
         n_t = int(round(self.t_end / self.dt)) + 1
         t = np.linspace(0.0, self.t_end, n_t)

@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 from src.fom.battery_2d import (BatteryParams, build_affine_operators,
                                 params_from_battery, qgen_from_c_rate, solve_fom)
 from src.rom.budget import budget_certificate, tradeoff_curve
+from src.rom.estimators import scm_bound
 from src.rom.pod import PODDecomposer
 from src.rom.reduced import ReducedModelBuilder
 from src.rom.snapshot import SnapshotManager
@@ -55,7 +56,8 @@ def main() -> None:
     fom_mid = solve_fom(p_mid)
     fom_time = time.perf_counter() - t0
     cert = budget_certificate(model, basis, mu, T0, p_mid.dt, p_mid.t_end,
-                              ops, true_field=fom_mid.snapshots[:, -1])
+                              ops, certified_bound_fn=scm_bound,
+                              true_field=fom_mid.snapshots[:, -1])
     print(cert.summary())
 
     # ---------------- 权衡曲线 ----------------

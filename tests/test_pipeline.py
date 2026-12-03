@@ -4,6 +4,7 @@
 运行: python -m pytest tests/test_pipeline.py -v
 """
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -50,3 +51,18 @@ class TestPipeline:
         with pytest.raises(ValueError, match="未知算例"):
             run_pipeline({"case": "navier_stokes", "offline": {"n_samples": 2},
                           "online": {"params": []}})
+
+    def test_invalid_offline_settings_rejected(self):
+        base = {"case": "heat_1d", "online": {"params": []}}
+        with pytest.raises(ValueError, match="采样方法"):
+            run_pipeline({**base, "offline": {"sampling": "uniform"}})
+        with pytest.raises(ValueError, match="n_samples"):
+            run_pipeline({**base, "offline": {"n_samples": 0}})
+        with pytest.raises(ValueError, match="explicit"):
+            run_pipeline({**base, "offline": {"explicit": []}})
+
+    @pytest.mark.parametrize("script", ["battery_2d.py", "poisson_2d.py"])
+    def test_fom_direct_entrypoint(self, script):
+        result = subprocess.run([sys.executable, str(ROOT / "src" / "fom" / script)],
+                                cwd=ROOT, capture_output=True, timeout=60)
+        assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")

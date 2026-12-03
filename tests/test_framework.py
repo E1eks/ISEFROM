@@ -19,7 +19,10 @@ from src.fom.heat_1d_affine import affine_operators, params_from_heat1d
 from src.rom.pod import PODDecomposer
 from src.rom.reduced import ReducedModelBuilder, ROMSolver
 from src.rom.snapshot import SnapshotManager
-from src.rom.pod_galerkin_1d import build_continuous_operators  # 旧 Demo 的参考实现
+from src.rom.operators import AffineOperators
+from src.rom.pod_galerkin_1d import (PODBasis as LegacyPODBasis,
+                                     build_continuous_operators,
+                                     solve_rom as legacy_solve_rom)
 
 
 # ---------------- fixtures ----------------
@@ -53,6 +56,22 @@ class TestPOD:
     def test_bad_input(self):
         with pytest.raises(ValueError):
             PODDecomposer().fit(np.ones(5))
+        with pytest.raises(ValueError, match="NaN"):
+            PODDecomposer().fit(np.array([[1.0, np.nan], [2.0, 3.0]]))
+
+    def test_truncate_keeps_metadata_consistent(self, basis):
+        small = basis.truncate(2)
+        assert small.V.shape[1] == small.sigma.size == small.energy_ratio.size == 2
+        with pytest.raises(ValueError, match="无法达到"):
+            small.rank_for_energy(1.0)
+        with pytest.raises(ValueError):
+            basis.truncate(0)
+
+    def test_zero_fluctuation_relative_error_rejected(self):
+        constant = np.ones((3, 2))
+        zero_basis = PODDecomposer().fit(constant)
+        with pytest.raises(ValueError, match="零涨落"):
+            PODDecomposer.reconstruction_error(zero_basis, constant, 1)
 
 
 # ---------------- 快照管理器 ----------------
@@ -74,6 +93,13 @@ class TestSnapshotManager:
         mgr.add_run({}, fom_base.t, fom_base.snapshots)
         with pytest.raises(ValueError):
             mgr.add_run({}, fom_base.t, fom_base.snapshots[:-1])  # 空间维不一致
+
+    def test_time_grid_validation(self, fom_base):
+        mgr = SnapshotManager()
+        with pytest.raises(ValueError, match="一维"):
+            mgr.add_run({}, fom_base.t[:, None], fom_base.snapshots)
+        with pytest.raises(ValueError, match="递增"):
+            mgr.add_run({}, np.array([1.0, 0.0]), np.ones((3, 2)))
 
     def test_save_load_roundtrip(self, fom_base, tmp_path):
         mgr = SnapshotManager()
@@ -98,6 +124,14 @@ class TestAffine:
             A_aff, b_aff = ops.assemble(mu)
             assert abs((A_ref - A_aff).max()) < 1e-12
             np.testing.assert_allclose(b_ref, b_aff, rtol=0, atol=1e-12)
+
+    def test_coefficient_count_mismatch_rejected(self):
+        ops = affine_operators()
+        bad = AffineOperators(ops.A_terms, ops.b_terms,
+                              theta_A=lambda mu: [1.0],
+                              theta_b=ops.theta_b)
+        with pytest.raises(ValueError, match="数量"):
+            bad.assemble(params_from_heat1d(Heat1DParams()))
 
 
 # ---------------- ROM 求解器 ----------------
@@ -164,3 +198,35 @@ class TestROM:
             monitor=always_alert, full_ops=affine_operators())
         assert len(res.alerts) == p.n_t - 1
         assert res.alerts[0]["step"] == 1
+
+    def test_invalid_rank_and_reduced_coefficients_rejected(self, basis):
+        with pytest.raises(ValueError):
+            self._build(basis, r=0)
+        model = self._build(basis)
+        model.theta_A = lambda mu: [1.0]
+        with pytest.raises(ValueError, match="数量"):
+            model.assemble_reduced(params_from_heat1d(Heat1DParams()))
+
+    def test_incompatible_time_grid_rejected(self, basis):
+        model = self._build(basis)
+        with pytest.raises(ValueError, match="整数倍"):
+            ROMSolver(dt=2.0, t_end=1.0)
+        with pytest.raises(ValueError, match="整数倍"):
+            Heat1DParams(dt=2.0, t_end=1.0).n_t
+        T0 = np.full(Heat1DParams().n_x, 298.0)
+        with pytest.raises(ValueError, match="full_ops"):
+            ROMSolver(dt=1.0, t_end=2.0).solve(
+                model, params_from_heat1d(Heat1DParams()), T0,
+                monitor=lambda *args: None)
+
+    def test_incompatible_dirichlet_lifting_rejected(self, fom_base, basis):
+        legacy_basis = LegacyPODBasis.from_snapshots(fom_base.snapshots)
+        p = Heat1DParams(t_left=290.0, t_init=298.0, t_end=2.0)
+        with pytest.raises(ValueError, match="Dirichlet"):
+            legacy_solve_rom(legacy_basis, 2, p)
+        model = self._build(basis)
+        T0 = np.full(p.n_x, p.t_init)
+        T0[0] = p.t_left
+        with pytest.raises(ValueError, match="Dirichlet"):
+            ROMSolver(dt=p.dt, t_end=p.t_end).solve(
+                model, params_from_heat1d(p), T0, full_ops=affine_operators())

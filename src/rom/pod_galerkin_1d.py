@@ -81,12 +81,18 @@ class PODBasis:
         mean = S.mean(axis=1)
         U, sigma, _ = np.linalg.svd(S - mean[:, None], full_matrices=False)
         energy = sigma**2
-        return PODBasis(mean=mean, V=U, sigma=sigma,
-                        energy_ratio=np.cumsum(energy) / energy.sum())
+        total = energy.sum()
+        ratio = np.cumsum(energy) / total if total > 0 else np.ones_like(energy)
+        return PODBasis(mean=mean, V=U, sigma=sigma, energy_ratio=ratio)
 
     def rank_for_energy(self, threshold: float) -> int:
         """达到给定累积能量所需的最小模态数。"""
-        return int(np.searchsorted(self.energy_ratio, threshold) + 1)
+        if not 0.0 < threshold <= 1.0:
+            raise ValueError("threshold 须在 (0, 1] 内")
+        index = int(np.searchsorted(self.energy_ratio, threshold))
+        if index >= self.V.shape[1]:
+            raise ValueError("当前基无法达到指定能量阈值")
+        return index + 1
 
 
 # ----------------------------------------------------------------------
@@ -94,6 +100,8 @@ class PODBasis:
 # ----------------------------------------------------------------------
 def solve_rom(basis: PODBasis, r: int, p: Heat1DParams) -> np.ndarray:
     """在 r 维 POD 基上积分降阶系统（向后欧拉，与 FOM 同一时间步）。"""
+    if not np.isclose(p.t_left, basis.mean[0]):
+        raise ValueError("快照均值的 Dirichlet 边界与查询不一致，需重新构建 lifting/快照库")
     A, b = build_continuous_operators(p)
     V = basis.V[:, :r]
 
@@ -102,8 +110,9 @@ def solve_rom(basis: PODBasis, r: int, p: Heat1DParams) -> np.ndarray:
 
     n_t = p.n_t
     a = np.empty((r, n_t))
-    # 初始条件投影
-    a[:, 0] = V.T @ (np.full(p.n_x, p.t_init) - basis.mean)
+    T0 = np.full(p.n_x, p.t_init)
+    T0[0] = p.t_left
+    a[:, 0] = V.T @ (T0 - basis.mean)
 
     lhs = np.eye(r) - p.dt * A_r
     lu = spla.factorized(sp.csc_matrix(lhs))

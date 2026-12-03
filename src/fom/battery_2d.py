@@ -36,7 +36,13 @@ import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
-from ..rom.operators import AffineOperators
+if __package__:
+    from ..rom.operators import AffineOperators
+else:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from src.rom.operators import AffineOperators
 
 # 本算例可扫描参数键（C-rate 经 qgen_from_c_rate 换算为 q_gen）
 PARAM_KEYS = ["k_cell", "h", "q_gen"]
@@ -85,7 +91,13 @@ class BatteryParams:
 
     @property
     def n_t(self) -> int:
-        return int(round(self.t_end / self.dt)) + 1
+        if self.dt <= 0 or self.t_end <= 0:
+            raise ValueError("dt 与 t_end 必须为正，且 t_end 是 dt 的整数倍")
+        steps = self.t_end / self.dt
+        if not np.isclose(steps, round(steps), rtol=0.0,
+                          atol=1e-10 * max(1.0, steps)):
+            raise ValueError("t_end 必须是 dt 的正整数倍")
+        return int(round(steps)) + 1
 
     @property
     def n_nodes(self) -> int:
@@ -220,7 +232,8 @@ def build_affine_operators(p: BatteryParams) -> AffineOperators:
 
     return AffineOperators(A_terms=[A_cell, A_fixed, A_conv],
                            b_terms=[b_q, b_amb, b_conv],
-                           theta_A=theta_A, theta_b=theta_b)
+                           theta_A=theta_A, theta_b=theta_b,
+                           mass=np.asarray(rho_cp), psd_terms=True)
 
 
 def params_from_battery(p: BatteryParams) -> dict:
@@ -345,7 +358,7 @@ if __name__ == "__main__":
     t0 = time.perf_counter()
     res = solve_fom(params)
     dt_solve = time.perf_counter() - t0
-    print(f"  求解耗时: {dt_solve:.2f} s（技术方案 §5.2 估计 30-60 s，节点分裂法优于预期）")
+    print(f"  求解耗时: {dt_solve:.2f} s（稀疏 LU 一次分解并复用；技术方案 §5.2 为早期估计）")
     print(f"  末时刻电芯最高温度: {res.t_max_cell_history()[-1] - 273.15:.1f} °C")
     print(f"  末时刻全场温度范围: {res.snapshots[:, -1].min() - 273.15:.1f} ~ "
           f"{res.snapshots[:, -1].max() - 273.15:.1f} °C")

@@ -18,6 +18,8 @@ from src.fom.heat_1d_affine import affine_operators, params_from_heat1d
 from src.rom.budget import (budget_certificate, projection_error,
                             residual_indicator, time_error_estimate,
                             tradeoff_curve)
+from src.rom.estimators import BoundResult
+from src.rom.reduced import ROMSolver
 from src.rom.pod import PODDecomposer
 from src.rom.reduced import ReducedModelBuilder
 from src.rom.snapshot import SnapshotManager
@@ -72,8 +74,25 @@ class TestTimeError:
         assert d["E_proj"] > 0
         assert d["E_time"] > 0
         assert d["E_param_indicator (uncertified)"]["certified"] is False
-        # 当前无认证界 → total_bound 只含已认证部分
-        assert d["total_bound"] == pytest.approx(d["E_proj"] + d["E_time"])
+        # 无认证界时总量不可用；诊断项不构成部分认证和
+        assert d["total_bound"] is None
+
+    def test_summary_separates_certified_bound_and_diagnostics(self, assets):
+        basis, ops, model, T0 = assets
+        p = Heat1DParams()
+        fom = solve_fom(p)
+
+        def fake_bound(model, params, ctx):
+            return BoundResult(delta=0.5, beta_lb=1.0, residual_norm=0.0,
+                               certified=True, method="fake")
+
+        cert = budget_certificate(model, basis, params_from_heat1d(p), T0,
+                                  p.dt, p.t_end, ops, certified_bound_fn=fake_bound,
+                                  true_field=fom.snapshots[:, -1])
+        summary = cert.summary()
+        assert "认证 effectivity" in summary
+        assert "离散FOM认证总误差界" in summary
+        assert "非认证η" not in summary
 
 
 class TestResidualIndicator:
@@ -95,3 +114,16 @@ class TestTradeoffCurve:
                                r_list=[1, 2, 3])
         assert curve.e_proj[0] >= curve.e_proj[1] >= curve.e_proj[2]
         assert all(t > 0 for t in curve.rom_time_ms)
+
+    def test_true_error_uses_final_field_and_rom_reference(self, assets):
+        basis, ops, _, T0 = assets
+        p = Heat1DParams()
+        fom = solve_fom(p)
+        curve = tradeoff_curve(basis, ops, ReducedModelBuilder(),
+                               params_from_heat1d(p), T0, p.dt, p.t_end,
+                               r_list=[3], true_snapshots_fn=lambda: fom.snapshots)
+        model = ReducedModelBuilder().build(basis, ops, 3)
+        rom = ROMSolver(dt=p.dt, t_end=p.t_end).solve(model, params_from_heat1d(p), T0)
+        expected = (np.linalg.norm(rom.snapshots[:, -1] - fom.snapshots[:, -1])
+                    / np.linalg.norm(rom.snapshots[:, -1] - model.mean))
+        assert curve.true_error[0] == pytest.approx(expected)

@@ -33,15 +33,27 @@ class AffineOperators:
         b_terms: 与参数无关的向量列表 [b_1, ..., b_Qb]
         theta_A: 参数 dict → 系数列表 [θ_1(μ), ..., θ_Qa(μ)]
         theta_b: 参数 dict → 系数列表 [ϑ_1(μ), ..., ϑ_Qb(μ)]
+        free_dofs: 非 Dirichlet 约束的自由节点；None 表示全部节点自由
+        mass: 质量内积的对角权重；电池等 M⁻¹K 算子必须提供
+        psd_terms: 各仿射项在质量内积下是否半正定，供参数盒下界使用
     """
 
     A_terms: list[sp.csr_matrix]
     b_terms: list[np.ndarray]
     theta_A: Callable[[dict], list[float]]
     theta_b: Callable[[dict], list[float]]
+    free_dofs: np.ndarray | None = None
+    mass: np.ndarray | None = None
+    psd_terms: bool = False
 
     def assemble(self, params: dict) -> tuple[sp.csr_matrix, np.ndarray]:
         """按参数组合出全阶算子 A(μ), b(μ)（主要用于验证与对照）。"""
-        A = sum(th * Aq for th, Aq in zip(self.theta_A(params), self.A_terms))
-        b = sum(th * bq for th, bq in zip(self.theta_b(params), self.b_terms))
+        if not self.A_terms or not self.b_terms:
+            raise ValueError("A_terms 和 b_terms 均不能为空")
+        theta_a = list(self.theta_A(params))
+        theta_b = list(self.theta_b(params))
+        if len(theta_a) != len(self.A_terms) or len(theta_b) != len(self.b_terms):
+            raise ValueError("仿射系数数量与 A_terms/b_terms 不一致")
+        A = sum(th * Aq for th, Aq in zip(theta_a, self.A_terms))
+        b = sum(th * bq for th, bq in zip(theta_b, self.b_terms))
         return A.tocsr(), np.asarray(b, dtype=float)

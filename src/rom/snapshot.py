@@ -37,10 +37,16 @@ class SnapshotManager:
         """登记一次全阶仿真，返回 run 索引。"""
         t = np.asarray(t, dtype=float)
         snapshots = np.asarray(snapshots, dtype=float)
+        if t.ndim != 1:
+            raise ValueError("t 必须是一维时间网格")
         if snapshots.ndim != 2:
             raise ValueError(f"snapshots 须为二维 (n_x, n_t)，得到 {snapshots.shape}")
         if snapshots.shape[1] != t.shape[0]:
             raise ValueError(f"snapshots 列数 {snapshots.shape[1]} 与 t 长度 {t.shape[0]} 不一致")
+        if not np.isfinite(t).all() or not np.isfinite(snapshots).all():
+            raise ValueError("时间网格和快照不得含 NaN 或无穷值")
+        if t.size > 1 and np.any(np.diff(t) <= 0):
+            raise ValueError("时间网格必须严格递增")
         if self.runs and snapshots.shape[0] != self.runs[0].snapshots.shape[0]:
             raise ValueError("空间维度与已有快照不一致（同一物理网格才能入库）")
         self.runs.append(SnapshotRun(params=dict(params), t=t, snapshots=snapshots, tag=tag))
@@ -68,6 +74,7 @@ class SnapshotManager:
     def save(self, path: str | Path) -> None:
         """保存为单个 .npz（快照 + 时间网格）+ 同名 .json（参数元数据）。"""
         path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         arrays = {}
         for i, r in enumerate(self.runs):
             arrays[f"snapshots_{i}"] = r.snapshots
@@ -82,9 +89,9 @@ class SnapshotManager:
         """从 .npz + .json 恢复。"""
         path = Path(path)
         meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
-        data = np.load(path)
         mgr = cls()
-        for i, m in enumerate(meta):
-            mgr.add_run(params=m["params"], t=data[f"t_{i}"],
-                        snapshots=data[f"snapshots_{i}"], tag=m.get("tag", ""))
+        with np.load(path) as data:
+            for i, m in enumerate(meta):
+                mgr.add_run(params=m["params"], t=data[f"t_{i}"],
+                            snapshots=data[f"snapshots_{i}"], tag=m.get("tag", ""))
         return mgr

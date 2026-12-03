@@ -34,14 +34,18 @@ class PODBasis:
         """达到给定累积能量所需的最小模态数。"""
         if not 0.0 < threshold <= 1.0:
             raise ValueError(f"threshold 须在 (0, 1] 内，得到 {threshold}")
-        return int(np.searchsorted(self.energy_ratio, threshold) + 1)
+        index = int(np.searchsorted(self.energy_ratio, threshold))
+        if index >= self.V.shape[1]:
+            raise ValueError("当前截断基无法达到指定能量阈值")
+        return index + 1
 
     def truncate(self, r: int) -> "PODBasis":
-        """截取前 r 个模态。"""
-        if r > self.V.shape[1]:
-            raise ValueError(f"r={r} 超过可用模态数 {self.V.shape[1]}")
-        return PODBasis(mean=self.mean, V=self.V[:, :r],
-                        sigma=self.sigma[:r], energy_ratio=self.energy_ratio)
+        """截取前 r 个模态，能量比仍相对原完整快照集。"""
+        if r < 1 or r > self.V.shape[1]:
+            raise ValueError(f"r={r} 超出 [1, {self.V.shape[1]}]")
+        return PODBasis(mean=self.mean.copy(), V=self.V[:, :r].copy(),
+                        sigma=self.sigma[:r].copy(),
+                        energy_ratio=self.energy_ratio[:r].copy())
 
 
 class PODDecomposer:
@@ -57,8 +61,11 @@ class PODDecomposer:
 
     def fit(self, S: np.ndarray) -> PODBasis:
         """对快照矩阵 S (n_x, n_t) 做 SVD，返回 PODBasis。"""
+        S = np.asarray(S, dtype=float)
         if S.ndim != 2 or min(S.shape) < 2:
             raise ValueError(f"快照矩阵须为二维且每维 ≥2，得到 {S.shape}")
+        if not np.isfinite(S).all():
+            raise ValueError("快照矩阵含 NaN 或无穷值")
         mean = S.mean(axis=1) if self.center else np.zeros(S.shape[0])
         U, sigma, _ = np.linalg.svd(S - mean[:, None], full_matrices=False)
         energy = sigma**2
@@ -69,7 +76,11 @@ class PODDecomposer:
     @staticmethod
     def reconstruction_error(basis: PODBasis, S: np.ndarray, r: int) -> float:
         """rank-r 重构的相对 Frobenius 误差（应等于 sqrt(1-能量比_r），Eckart-Young）。"""
+        if r < 1 or r > basis.V.shape[1]:
+            raise ValueError(f"r={r} 超出 [1, {basis.V.shape[1]}]")
         Sc = S - basis.mean[:, None]
-
+        denominator = np.linalg.norm(Sc)
+        if denominator <= 1e-14:
+            raise ValueError("零涨落快照集没有定义相对重构误差")
         Sr = basis.V[:, :r] @ (basis.V[:, :r].T @ Sc)
-        return float(np.linalg.norm(Sc - Sr) / np.linalg.norm(Sc))
+        return float(np.linalg.norm(Sc - Sr) / denominator)
